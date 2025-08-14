@@ -1,0 +1,867 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Conversational PDF Chatbot (with Gemini)</title>
+    <!-- Tailwind CSS for styling -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- PDF.js for reading PDF text content in the browser -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.11.338/pdf.min.js"></script>
+    <style>
+        /* Custom scrollbar for chat */
+        #chat-window::-webkit-scrollbar, #left-panel-content::-webkit-scrollbar, #pdf-preview-content::-webkit-scrollbar {
+            width: 6px;
+        }
+        #chat-window::-webkit-scrollbar-track, #left-panel-content::-webkit-scrollbar-track, #pdf-preview-content::-webkit-scrollbar-track {
+            background: #f1f1f1;
+        }
+        #chat-window::-webkit-scrollbar-thumb, #left-panel-content::-webkit-scrollbar-thumb, #pdf-preview-content::-webkit-scrollbar-thumb {
+            background: #888;
+            border-radius: 3px;
+        }
+        #chat-window::-webkit-scrollbar-thumb:hover, #left-panel-content::-webkit-scrollbar-thumb:hover, #pdf-preview-content::-webkit-scrollbar-thumb:hover {
+            background: #555;
+        }
+        /* Typing indicator animation */
+        .typing-indicator span {
+            height: 8px;
+            width: 8px;
+            background-color: #9E9E9E;
+            border-radius: 50%;
+            display: inline-block;
+            animation: bounce 1.4s infinite ease-in-out both;
+        }
+        .typing-indicator span:nth-child(1) { animation-delay: -0.32s; }
+        .typing-indicator span:nth-child(2) { animation-delay: -0.16s; }
+        @keyframes bounce {
+            0%, 80%, 100% { transform: scale(0); }
+            40% { transform: scale(1.0); }
+        }
+        /* Modal styles */
+        #save-modal-overlay {
+            transition: opacity 0.3s ease;
+        }
+        .chat-history-item.active {
+            background-color: #e0e7ff;
+            font-weight: 600;
+        }
+        .file-item-button.active {
+             background-color: #eff6ff;
+             font-weight: 600;
+        }
+        .textLayer {
+            position: absolute;
+            left: 0;
+            top: 0;
+            right: 0;
+            bottom: 0;
+            overflow: hidden;
+            opacity: 0.2;
+            line-height: 1.0;
+        }
+        .textLayer > span {
+            color: transparent;
+            position: absolute;
+            white-space: pre;
+            cursor: text;
+            transform-origin: 0% 0%;
+        }
+        .textLayer .highlight {
+            margin: -1px;
+            padding: 1px;
+            background-color: rgba(255, 255, 0, 0.4);
+            border-radius: 4px;
+        }
+    </style>
+</head>
+<body class="bg-gray-100 font-sans">
+
+    <div class="flex h-screen">
+        <!-- Left Panel: PDF Upload & History -->
+        <div class="w-1/3 bg-white p-6 border-r border-gray-200 flex flex-col">
+            <div class="flex-shrink-0">
+                <div class="flex justify-between items-center">
+                    <h1 class="text-2xl font-bold text-gray-800">Knowledge Base</h1>
+                </div>
+                <p class="text-gray-500 mb-6 text-sm">Upload PDFs to chat with your documents.</p>
+                
+                <div id="drop-area" class="border-2 border-dashed border-gray-300 rounded-lg p-4 text-center cursor-pointer hover:border-blue-500 hover:bg-gray-50 transition-colors">
+                    <input type="file" id="file-input" multiple accept=".pdf" class="hidden">
+                    <div class="text-gray-500">
+                        <svg class="mx-auto h-10 w-10 text-gray-400" stroke="currentColor" fill="none" viewBox="0 0 48 48" aria-hidden="true"><path d="M28 8H12a4 4 0 00-4 4v20m32-12v8m0 0v8a4 4 0 01-4 4H12a4 4 0 01-4-4v-4m32-4l-3.172-3.172a4 4 0 00-5.656 0L28 28M8 32l9.172-9.172a4 4 0 015.656 0L28 28m0 0l4 4m4-24h8m-4-4v8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" /></svg>
+                        <p class="mt-1 text-sm"><span class="font-semibold text-blue-600">Click to upload</span> or drag & drop</p>
+                        <p class="text-xs text-gray-500 mt-1">PDF files only</p>
+                    </div>
+                </div>
+            </div>
+            
+            <div id="left-panel-content" class="mt-4 flex-grow overflow-y-auto">
+                <div id="file-list-container">
+                    <h3 class="font-semibold text-gray-700 text-sm">Uploaded Files:</h3>
+                    <ul id="file-list" class="mt-2 text-gray-600 space-y-1">
+                        <!-- JS will populate this -->
+                    </ul>
+                </div>
+    
+                <div id="history-container" class="mt-6">
+                    <div class="flex justify-between items-center mb-2">
+                        <h3 class="font-semibold text-gray-700 text-sm">Recent</h3>
+                        <button id="new-chat-button" title="New Chat" class="p-1 rounded-md hover:bg-gray-200">
+                            <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4 text-gray-600" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                                <path stroke-linecap="round" stroke-linejoin="round" d="M12 4v16m8-8H4" />
+                            </svg>
+                        </button>
+                    </div>
+                    <ul id="saved-chats-list" class="space-y-1">
+                        <!-- Saved chats will be listed here -->
+                    </ul>
+                </div>
+            </div>
+
+
+            <div id="processing-status" class="mt-4 text-sm text-center text-gray-600 flex-shrink-0 hidden">
+                <!-- JS will update this -->
+            </div>
+        </div>
+
+        <!-- Right Panel: Chat Interface & PDF Preview -->
+        <div class="w-2/3 flex flex-col bg-gray-200 relative">
+            <!-- PDF Preview Container -->
+            <div id="pdf-preview-container" class="hidden flex-grow flex flex-col p-4">
+                <div class="flex justify-between items-center mb-4 flex-shrink-0 bg-white p-2 rounded-lg shadow">
+                    <h3 id="pdf-preview-title" class="font-bold text-lg text-gray-800 truncate"></h3>
+                    <button id="close-preview-button" class="p-2 rounded-full hover:bg-gray-200">
+                        <svg xmlns="http://www.w3.org/2000/svg" class="h-6 w-6 text-gray-700" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                            <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
+                        </svg>
+                    </button>
+                </div>
+                <div id="pdf-preview-content" class="flex-grow overflow-y-auto bg-white shadow-inner rounded-lg p-4 space-y-4">
+                    <!-- PDF pages (canvases) will be rendered here -->
+                </div>
+            </div>
+
+            <!-- Chat Container -->
+            <div id="chat-container" class="flex flex-col h-full bg-gray-50">
+                <div id="chat-window" class="flex-grow p-6 overflow-y-auto">
+                    <div class="space-y-4">
+                        <!-- Initial welcome message will be populated by JS -->
+                    </div>
+                </div>
+                <div class="p-6 bg-white border-t border-gray-200">
+                    <div class="flex items-center space-x-2">
+                        <input type="text" id="chat-input" placeholder="Ask a question about your documents..." class="flex-grow border border-gray-300 rounded-lg px-4 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500 disabled:bg-gray-200" disabled>
+                        <button id="language-button" class="p-2 rounded-full hover:bg-gray-200 disabled:opacity-50 font-semibold text-gray-600" disabled>EN</button>
+                        <button id="voice-button" class="p-2 rounded-full hover:bg-gray-200 disabled:opacity-50" disabled>
+                            <svg id="mic-icon" class="h-6 w-6 text-gray-600" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                                <path stroke-linecap="round" stroke-linejoin="round" d="M19 11a7 7 0 01-7 7m0 0a7 7 0 01-7-7m7 7v4m0 0H8m4 0h4m-4-8a3 3 0 01-3-3V5a3 3 0 116 0v6a3 3 0 01-3 3z" />
+                            </svg>
+                        </button>
+                        <button id="save-button" class="bg-green-600 text-white font-bold py-2 px-4 rounded-lg hover:bg-green-700 focus:outline-none focus:ring-2 focus:ring-green-500 focus:ring-opacity-50 transition-colors disabled:bg-gray-400" disabled>
+                            Save
+                        </button>
+                        <button id="send-button" class="bg-blue-600 text-white font-bold py-2 px-4 rounded-lg hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-opacity-50 transition-colors disabled:bg-gray-400" disabled>
+                            Send
+                        </button>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Save Confirmation Modal -->
+    <div id="save-modal-overlay" class="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center hidden z-50">
+        <div id="save-modal" class="bg-white p-6 rounded-lg shadow-xl w-full max-w-sm">
+            <h3 class="text-lg font-bold text-gray-800">Save Chat History</h3>
+            <p class="text-gray-600 mt-2">Do you want to save this conversation before starting a new one?</p>
+            <div class="mt-6 flex justify-end gap-3">
+                <button id="modal-no-button" class="px-4 py-2 bg-gray-200 text-gray-800 rounded-lg hover:bg-gray-300">No, Discard</button>
+                <button id="modal-yes-button" class="px-4 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700">Yes, Save</button>
+            </div>
+        </div>
+    </div>
+
+
+    <script>
+        // --- UI ELEMENT REFERENCES ---
+        const dropArea = document.getElementById('drop-area');
+        const fileInput = document.getElementById('file-input');
+        const fileList = document.getElementById('file-list');
+        const processingStatus = document.getElementById('processing-status');
+        const chatWindow = document.getElementById('chat-window');
+        const chatInput = document.getElementById('chat-input');
+        const sendButton = document.getElementById('send-button');
+        const saveButton = document.getElementById('save-button');
+        const voiceButton = document.getElementById('voice-button');
+        const languageButton = document.getElementById('language-button');
+        const micIcon = document.getElementById('mic-icon');
+        const savedChatsList = document.getElementById('saved-chats-list');
+        const newChatButton = document.getElementById('new-chat-button');
+        const saveModalOverlay = document.getElementById('save-modal-overlay');
+        const modalYesButton = document.getElementById('modal-yes-button');
+        const modalNoButton = document.getElementById('modal-no-button');
+        const pdfPreviewContainer = document.getElementById('pdf-preview-container');
+        const pdfPreviewTitle = document.getElementById('pdf-preview-title');
+        const pdfPreviewContent = document.getElementById('pdf-preview-content');
+        const closePreviewButton = document.getElementById('close-preview-button');
+        const chatContainer = document.getElementById('chat-container');
+
+        pdfjsLib.GlobalWorkerOptions.workerSrc = `https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.11.338/pdf.worker.min.js`;
+
+        // --- STATE MANAGEMENT ---
+        let documentChunks = {};
+        let uploadedFiles = {}; // To store the actual File objects
+        let savedChats = [];
+        let currentChatId = null;
+        let currentlySpeakingButton = null;
+        let isRecording = false;
+        let recognition;
+        
+        const languages = [
+            { code: 'en-US', name: 'English', short: 'EN' },
+            { code: 'bn-IN', name: 'Bengali', short: 'BN' },
+            { code: 'hi-IN', name: 'Hindi', short: 'HI' }
+        ];
+        let currentLanguageIndex = 0;
+
+        const initialWelcomeMessageHTML = `
+            <div class="flex items-start gap-3">
+                <div class="bg-blue-500 text-white p-3 rounded-lg flex items-center justify-center h-8 w-8 rounded-full flex-shrink-0">
+                   <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-6-3a2 2 0 11-4 0 2 2 0 014 0zm-2 4a5 5 0 00-4.546 2.916A5.986 5.986 0 0010 16a5.986 5.986 0 004.546-2.084A5 5 0 0010 11z" clip-rule="evenodd" /></svg>
+                </div>
+                <div class="bg-white p-3 rounded-lg shadow-sm">
+                    <p class="text-sm text-gray-700">Hello! I'm your PDF assistant. Please upload one or more documents to get started. Once they are processed, you can ask me anything about their content.</p>
+                </div>
+            </div>`;
+        const soundIconSVG = `<svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4 text-blue-600" viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M9.383 3.076A1 1 0 0110 4v12a1 1 0 01-1.707.707L4.586 13H2a1 1 0 01-1-1V8a1 1 0 011-1h2.586l3.707-3.707a1 1 0 011.09-.217zM14.657 2.929a1 1 0 011.414 0A9.972 9.972 0 0119 10a9.972 9.972 0 01-2.929 7.071 1 1 0 01-1.414-1.414A7.971 7.971 0 0017 10c0-2.21-.894-4.208-2.343-5.657a1 1 0 010-1.414zm-2.829 2.828a1 1 0 011.415 0A5.983 5.983 0 0115 10a5.984 5.984 0 01-1.757 4.243 1 1 0 01-1.415-1.415A3.984 3.984 0 0013 10a3.983 3.983 0 00-1.172-2.828 1 1 0 010-1.414z" clip-rule="evenodd" /></svg>`;
+
+        // Initialize chat
+        startNewChat();
+
+        // --- FILE UPLOAD AND PROCESSING LOGIC ---
+        dropArea.addEventListener('click', () => fileInput.click());
+        fileInput.addEventListener('change', (e) => handleFiles(e.target.files));
+        
+        ['dragenter', 'dragover', 'dragleave', 'drop'].forEach(eventName => {
+            dropArea.addEventListener(eventName, preventDefaults, false);
+            document.body.addEventListener(eventName, preventDefaults, false);
+        });
+        
+        function preventDefaults(e) {
+            e.preventDefault();
+            e.stopPropagation();
+        }
+
+        dropArea.addEventListener('drop', (e) => handleFiles(e.dataTransfer.files), false);
+
+        async function handleFiles(files) {
+            if (files.length === 0) return;
+
+            fileList.innerHTML = '';
+            documentChunks = {};
+            uploadedFiles = {};
+            disableChat();
+            processingStatus.classList.remove('hidden');
+            processingStatus.textContent = 'Processing...';
+            
+            startNewChat();
+            addBotMessage('Processing your documents... please wait.');
+
+            const pdfFiles = [...files].filter(file => file.type === "application/pdf");
+            if (pdfFiles.length === 0) {
+                processingStatus.textContent = 'No valid PDF files selected.';
+                addBotMessage('It looks like you didn\'t select any PDF files. Please upload files ending in .pdf.');
+                return;
+            }
+
+            let totalChunks = 0;
+            for (const file of pdfFiles) {
+                uploadedFiles[file.name] = file; // Store the file object
+                const listItem = document.createElement('li');
+                listItem.innerHTML = `<button data-filename="${file.name}" class="file-item-button w-full text-left text-sm p-2 rounded-md hover:bg-gray-100 truncate">📄 ${file.name}</button>`;
+                fileList.appendChild(listItem);
+                
+                try {
+                    const textContent = await extractTextFromPDF(file);
+                    const chunks = chunkText(textContent, file.name);
+                    documentChunks[file.name] = chunks;
+                    totalChunks += chunks.length;
+                } catch (error) {
+                    console.error(`Error processing ${file.name}:`, error);
+                    listItem.textContent += ` - ⚠️ Error reading file`;
+                }
+            }
+            
+            processingStatus.textContent = `✅ Ready! ${totalChunks} sections indexed across ${pdfFiles.length} file(s).`;
+            addBotMessage('Your documents are ready! You can now ask me questions.');
+            enableChat();
+        }
+
+        // --- CORE RAG PIPELINE (SIMULATED IN JAVASCRIPT) ---
+
+        async function extractTextFromPDF(file) {
+            const reader = new FileReader();
+            return new Promise((resolve, reject) => {
+                reader.onload = async (event) => {
+                    try {
+                        const pdf = await pdfjsLib.getDocument(event.target.result).promise;
+                        let fullText = "";
+                        for (let i = 1; i <= pdf.numPages; i++) {
+                            const page = await pdf.getPage(i);
+                            const textContent = await page.getTextContent();
+                            const pageText = textContent.items.map(item => item.str).join(''); // Join without spaces for accurate indexing
+                            fullText += `[Page ${i}]\n${pageText}\n\n`;
+                        }
+                        resolve(fullText);
+                    } catch (error) {
+                        reject(error);
+                    }
+                };
+                reader.onerror = reject;
+                reader.readAsArrayBuffer(file);
+            });
+        }
+        
+        function chunkText(text, fileName) {
+            const chunks = [];
+            const paragraphs = text.split(/\n\s*\n/);
+            let currentPage = 1;
+
+            for (const p of paragraphs) {
+                if (p.startsWith('[Page')) {
+                    const match = p.match(/\[Page (\d+)\]/);
+                    if (match) currentPage = parseInt(match[1], 10);
+                }
+                if (p.trim().length > 50) {
+                    chunks.push({
+                        source: fileName,
+                        page: currentPage,
+                        content: p.replace(/\[Page \d+\]\n/, '').trim()
+                    });
+                }
+            }
+            return chunks;
+        }
+
+        function retrieveRelevantChunks(query) {
+            const queryWords = new Set(query.toLowerCase().split(/\s+/).filter(w => w.length > 3));
+            let allTopChunks = [];
+
+            for (const fileName in documentChunks) {
+                const chunks = documentChunks[fileName];
+                const scoredChunks = chunks.map(chunk => {
+                    const chunkWords = new Set(chunk.content.toLowerCase().split(/\s+/));
+                    const commonWords = [...queryWords].filter(word => chunkWords.has(word));
+                    const score = commonWords.length + (commonWords.length / (chunk.content.split(/\s+/).length + 1));
+                    return { ...chunk, score };
+                });
+
+                const topChunksForDoc = scoredChunks
+                    .sort((a, b) => b.score - a.score)
+                    .filter(c => c.score > 0)
+                    .slice(0, 3);
+                
+                allTopChunks.push(...topChunksForDoc);
+            }
+
+            return allTopChunks.sort((a, b) => b.score - a.score).slice(0, 5);
+        }
+
+        function retrieveSummaryChunks() {
+            let summaryChunks = [];
+            const chunksPerDoc = 2;
+            for (const fileName in documentChunks) {
+                const chunks = documentChunks[fileName];
+                summaryChunks.push(...chunks.slice(0, chunksPerDoc));
+            }
+            return summaryChunks.slice(0, 10); 
+        }
+
+        async function generateAnswer(query, chunks, customPrompt = null) {
+            if (chunks.length === 0) {
+                return "I'm sorry, I couldn't find any information in the uploaded documents to process your request.";
+            }
+
+            const context = chunks.map(c => `Source: ${c.source}\nContent: ${c.content}`).join("\n\n---\n\n");
+            const targetLanguage = languages[currentLanguageIndex].name;
+
+            const prompt = customPrompt || `You are an intelligent PDF assistant. Your task is to answer the user's question based *only* on the provided context from the documents. Do not use any external knowledge. Respond in the ${targetLanguage} language.
+
+            If the context does not contain the answer, you must say "I'm sorry, I couldn't find an answer to that in the provided documents." (in ${targetLanguage}).
+            
+            Here is the context retrieved from the documents:
+            ---
+            ${context}
+            ---
+            
+            Here is the user's question:
+            "${query}"
+            
+            Please provide a clear, concise, and conversational answer in ${targetLanguage} based on the context. If you use information from the sources, mention them naturally in your response.`;
+            
+            const apiKey = ""; 
+            const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-05-20:generateContent?key=${apiKey}`;
+
+            const payload = {
+                contents: [{
+                    parts: [{ text: prompt }]
+                }]
+            };
+
+            try {
+                const response = await fetch(apiUrl, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload)
+                });
+
+                if (!response.ok) {
+                    throw new Error(`API request failed with status ${response.status}`);
+                }
+
+                const result = await response.json();
+                
+                if (result.candidates && result.candidates.length > 0 && result.candidates[0].content.parts.length > 0) {
+                   return result.candidates[0].content.parts[0].text;
+                } else {
+                   return "I'm sorry, I encountered an issue while generating a response. Please try again.";
+                }
+
+            } catch (error) {
+                console.error("Error calling Gemini API:", error);
+                return "There was an error connecting to the AI service. Please check the console for details.";
+            }
+        }
+
+        // --- CHAT UI LOGIC ---
+        function enableChat() {
+            chatInput.disabled = false;
+            sendButton.disabled = false;
+            saveButton.disabled = false;
+            voiceButton.disabled = false;
+            languageButton.disabled = false;
+        }
+
+        function disableChat() {
+            chatInput.disabled = true;
+            sendButton.disabled = true;
+            saveButton.disabled = true;
+            voiceButton.disabled = true;
+            languageButton.disabled = true;
+        }
+
+        function addUserMessage(message) {
+            const messageElement = document.createElement('div');
+            messageElement.className = 'flex justify-end';
+            messageElement.innerHTML = `
+                <div class="bg-blue-100 text-gray-800 p-3 rounded-lg shadow-sm max-w-lg">
+                    <p class="text-sm">${message}</p>
+                </div>
+            `;
+            chatWindow.querySelector('.space-y-4').appendChild(messageElement);
+            chatWindow.scrollTop = chatWindow.scrollHeight;
+        }
+
+        function addBotMessage(message, sourceChunks = []) {
+            const messageElement = document.createElement('div');
+            messageElement.className = 'flex items-start gap-3 bot-message';
+            
+            let html = '';
+            let inList = false;
+            const lines = message.split('\n');
+
+            lines.forEach(line => {
+                let processedLine = line.replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>');
+
+                if (processedLine.trim().startsWith('* ')) {
+                    if (!inList) {
+                        html += '<ul class="list-disc list-inside space-y-1">';
+                        inList = true;
+                    }
+                    html += `<li>${processedLine.trim().substring(2).trim()}</li>`;
+                } else {
+                    if (inList) {
+                        html += '</ul>';
+                        inList = false;
+                    }
+                    if (processedLine.trim()) {
+                        html += `<p class="mt-2">${processedLine}</p>`;
+                    }
+                }
+            });
+
+            if (inList) {
+                html += '</ul>';
+            }
+            
+            let actionButtonsHTML = '';
+            if (sourceChunks.length > 0 || message) {
+                actionButtonsHTML += '<div class="mt-2 text-right flex items-center justify-end gap-2">';
+                
+                const textToSpeak = message.replace(/\*\*/g, '');
+                actionButtonsHTML += `
+                    <button data-text-to-speak="${encodeURIComponent(textToSpeak)}" class="speak-button p-1.5 rounded-full hover:bg-gray-200 transition">
+                        ${soundIconSVG}
+                    </button>`;
+
+                if (sourceChunks.length > 0) {
+                    const mostRelevantChunk = sourceChunks[0];
+                    const highlightData = `data-filename="${mostRelevantChunk.source}" data-page="${mostRelevantChunk.page}" data-text="${encodeURIComponent(mostRelevantChunk.content)}"`;
+                    actionButtonsHTML += `
+                        <button ${highlightData} class="highlight-button p-1.5 rounded-full hover:bg-gray-200 transition">
+                            <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4 text-yellow-600" viewBox="0 0 20 20" fill="currentColor">
+                                <path d="M17.414 2.586a2 2 0 00-2.828 0L7 10.172V13h2.828l7.586-7.586a2 2 0 000-2.828z" />
+                                <path fill-rule="evenodd" d="M2 6a2 2 0 012-2h4a1 1 0 010 2H4v10h10v-4a1 1 0 112 0v4a2 2 0 01-2 2H4a2 2 0 01-2-2V6z" clip-rule="evenodd" />
+                            </svg>
+                        </button>`;
+                }
+                actionButtonsHTML += '</div>';
+            }
+
+            messageElement.innerHTML = `
+                <div class="bg-blue-500 text-white p-3 rounded-lg flex items-center justify-center h-8 w-8 rounded-full flex-shrink-0">
+                    <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-6-3a2 2 0 11-4 0 2 2 0 014 0zm-2 4a5 5 0 00-4.546 2.916A5.986 5.986 0 0010 16a5.986 5.986 0 004.546-2.084A5 5 0 0010 11z" clip-rule="evenodd" /></svg>
+                </div>
+                <div class="bg-white p-3 rounded-lg shadow-sm max-w-lg">
+                    <div class="text-sm text-gray-700">${html}</div>
+                    ${actionButtonsHTML}
+                </div>
+            `;
+            chatWindow.querySelector('.space-y-4').appendChild(messageElement);
+            chatWindow.scrollTop = chatWindow.scrollHeight;
+        }
+
+        function showTypingIndicator() {
+            const indicatorElement = document.createElement('div');
+            indicatorElement.id = 'typing-indicator';
+            indicatorElement.className = 'flex items-start gap-3';
+            indicatorElement.innerHTML = `
+                <div class="bg-blue-500 text-white p-3 rounded-lg flex items-center justify-center h-8 w-8 rounded-full flex-shrink-0">
+                    <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-6-3a2 2 0 11-4 0 2 2 0 014 0zm-2 4a5 5 0 00-4.546 2.916A5.986 5.986 0 0010 16a5.986 5.986 0 004.546-2.084A5 5 0 0010 11z" clip-rule="evenodd" /></svg>
+                </div>
+                <div class="bg-white p-3 rounded-lg shadow-sm">
+                    <div class="typing-indicator">
+                        <span></span><span></span><span></span>
+                    </div>
+                </div>
+            `;
+            chatWindow.querySelector('.space-y-4').appendChild(indicatorElement);
+            chatWindow.scrollTop = chatWindow.scrollHeight;
+        }
+
+        function removeTypingIndicator() {
+            const indicator = document.getElementById('typing-indicator');
+            if (indicator) {
+                indicator.remove();
+            }
+        }
+
+        async function handleSendMessage() {
+            const originalQuery = chatInput.value.trim();
+            if (!originalQuery) return;
+            
+            const query = originalQuery.toLowerCase();
+
+            addUserMessage(originalQuery);
+            chatInput.value = '';
+            disableChat();
+            showTypingIndicator();
+
+            const summarizationKeywords = ['summarize', 'summary', 'overview', 'tl;dr', 'gist', 'main points'];
+            const isSummaryRequest = summarizationKeywords.some(keyword => query.includes(keyword));
+
+            let relevantChunks;
+            let customPrompt = null;
+
+            if (isSummaryRequest) {
+                relevantChunks = retrieveSummaryChunks();
+                const context = relevantChunks.map(c => `Source: ${c.source}\nContent: ${c.content}`).join("\n\n---\n\n");
+                customPrompt = `You are an intelligent PDF assistant. Your task is to provide a concise summary of all the provided documents based on the context below. Combine the key points from all documents into a single, coherent summary. Do not use any external knowledge.
+
+                Here is the context from the documents:
+                ---
+                ${context}
+                ---
+                
+                Please provide a summary of the documents.`;
+
+            } else {
+                relevantChunks = retrieveRelevantChunks(query);
+            }
+
+            const answer = await generateAnswer(originalQuery, relevantChunks, customPrompt);
+            
+            removeTypingIndicator();
+            addBotMessage(answer, relevantChunks);
+            enableChat();
+            chatInput.focus();
+        }
+
+        // --- SAVE CHAT HISTORY LOGIC ---
+        function showSaveModal() {
+            saveModalOverlay.classList.remove('hidden');
+        }
+
+        function hideSaveModal() {
+            saveModalOverlay.classList.add('hidden');
+        }
+
+        function startNewChat() {
+            currentChatId = null;
+            chatWindow.querySelector('.space-y-4').innerHTML = initialWelcomeMessageHTML;
+            renderSavedChats(); // To remove active state from list
+            if (Object.keys(documentChunks).length > 0) {
+                enableChat();
+            }
+        }
+
+        function saveCurrentChat() {
+            const chatContent = chatWindow.querySelector('.space-y-4').innerHTML;
+            if (chatContent.trim() === initialWelcomeMessageHTML.trim()) {
+                hideSaveModal();
+                return;
+            }
+
+            const chatTitle = `Chat ${new Date().toLocaleTimeString()}`;
+            const chatId = Date.now();
+            savedChats.unshift({ id: chatId, title: chatTitle, content: chatContent });
+            renderSavedChats();
+            hideSaveModal();
+            startNewChat();
+        }
+
+        function renderSavedChats() {
+            savedChatsList.innerHTML = '';
+            savedChats.forEach(chat => {
+                const chatItem = document.createElement('li');
+                chatItem.innerHTML = `<button data-id="${chat.id}" class="chat-history-item w-full text-left text-sm p-2 rounded-md hover:bg-gray-100 truncate">${chat.title}</button>`;
+                if (chat.id === currentChatId) {
+                    chatItem.querySelector('button').classList.add('active');
+                }
+                savedChatsList.appendChild(chatItem);
+            });
+        }
+
+        function restoreChat(chatId) {
+            const chat = savedChats.find(c => c.id === chatId);
+            if (chat) {
+                currentChatId = chatId;
+                chatWindow.querySelector('.space-y-4').innerHTML = chat.content;
+                chatWindow.scrollTop = chatWindow.scrollHeight;
+                renderSavedChats();
+                chatContainer.classList.remove('hidden');
+                pdfPreviewContainer.classList.add('hidden');
+            }
+        }
+        
+        // --- PDF PREVIEW LOGIC ---
+        async function showPdfPreview(fileName, highlightOptions = null) {
+            const file = uploadedFiles[fileName];
+            if (!file) return;
+
+            chatContainer.classList.add('hidden');
+            pdfPreviewContainer.classList.remove('hidden');
+            pdfPreviewTitle.textContent = fileName;
+            pdfPreviewContent.innerHTML = '<p class="text-center text-gray-500">Loading preview...</p>';
+
+            const reader = new FileReader();
+            reader.onload = async (event) => {
+                try {
+                    const pdf = await pdfjsLib.getDocument(event.target.result).promise;
+                    pdfPreviewContent.innerHTML = ''; // Clear loading text
+                    
+                    for (let i = 1; i <= pdf.numPages; i++) {
+                        const page = await pdf.getPage(i);
+                        const viewport = page.getViewport({ scale: 1.5 });
+                        
+                        const canvasContainer = document.createElement('div');
+                        canvasContainer.className = 'relative mx-auto shadow-lg';
+                        canvasContainer.style.width = `${viewport.width}px`;
+                        canvasContainer.style.height = `${viewport.height}px`;
+
+                        const canvas = document.createElement('canvas');
+                        const context = canvas.getContext('2d');
+                        canvas.height = viewport.height;
+                        canvas.width = viewport.width;
+                        canvas.id = `page-${i}`;
+                        
+                        const textLayerDiv = document.createElement('div');
+                        textLayerDiv.className = 'textLayer';
+
+                        canvasContainer.appendChild(canvas);
+                        canvasContainer.appendChild(textLayerDiv);
+                        pdfPreviewContent.appendChild(canvasContainer);
+
+                        const renderContext = {
+                            canvasContext: context,
+                            viewport: viewport
+                        };
+                        await page.render(renderContext).promise;
+
+                        const textContent = await page.getTextContent();
+                        pdfjsLib.renderTextLayer({
+                            textContent: textContent,
+                            container: textLayerDiv,
+                            viewport: viewport,
+                            textDivs: []
+                        });
+
+                        if (highlightOptions && highlightOptions.page === i) {
+                            const textToFind = highlightOptions.text;
+                            const textDivs = textLayerDiv.querySelectorAll('span');
+                            textDivs.forEach(div => {
+                                if (div.textContent.includes(textToFind)) {
+                                    const innerHTML = div.innerHTML;
+                                    const newHTML = innerHTML.replace(new RegExp(textToFind.replace(/[-\/\\^$*+?.()|[\]{}]/g, '\\$&'), 'g'), `<span class="highlight">${textToFind}</span>`);
+                                    div.innerHTML = newHTML;
+                                }
+                            });
+                        }
+                    }
+                    
+                    if (highlightOptions) {
+                        const targetPage = document.getElementById(`page-${highlightOptions.page}`);
+                        if(targetPage) {
+                            targetPage.parentElement.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                        }
+                    }
+
+                } catch (error) {
+                    pdfPreviewContent.innerHTML = '<p class="text-center text-red-500">Error loading PDF preview.</p>';
+                    console.error("Error rendering PDF:", error);
+                }
+            };
+            reader.readAsArrayBuffer(file);
+        }
+
+        function hidePdfPreview() {
+            chatContainer.classList.remove('hidden');
+            pdfPreviewContainer.classList.add('hidden');
+        }
+
+        // --- EVENT LISTENERS ---
+        fileList.addEventListener('click', (e) => {
+            const button = e.target.closest('.file-item-button');
+            if (button) {
+                const fileName = button.dataset.filename;
+                showPdfPreview(fileName);
+            }
+        });
+
+        chatWindow.addEventListener('click', (e) => {
+            const button = e.target.closest('.highlight-button');
+            if (button) {
+                const { filename, page, text } = button.dataset;
+                showPdfPreview(filename, { page: parseInt(page), text: decodeURIComponent(text) });
+            }
+            
+            const speakButton = e.target.closest('.speak-button');
+            if (speakButton) {
+                if (window.speechSynthesis.speaking && speakButton === currentlySpeakingButton) {
+                    window.speechSynthesis.cancel();
+                } else {
+                    if (window.speechSynthesis.speaking) {
+                        window.speechSynthesis.cancel();
+                    }
+                    const textToSpeak = decodeURIComponent(speakButton.dataset.textToSpeak);
+                    const utterance = new SpeechSynthesisUtterance(textToSpeak);
+                    utterance.lang = languages[currentLanguageIndex].code;
+                    
+                    utterance.onstart = () => {
+                        currentlySpeakingButton = speakButton;
+                    };
+
+                    utterance.onend = () => {
+                        currentlySpeakingButton = null;
+                    };
+                    
+                    window.speechSynthesis.speak(utterance);
+                }
+            }
+        });
+
+        closePreviewButton.addEventListener('click', hidePdfPreview);
+        
+        savedChatsList.addEventListener('click', (e) => {
+            if (e.target.matches('.chat-history-item')) {
+                const chatId = Number(e.target.dataset.id);
+                restoreChat(chatId);
+            }
+        });
+
+        saveButton.addEventListener('click', showSaveModal);
+        newChatButton.addEventListener('click', startNewChat);
+
+        modalYesButton.addEventListener('click', saveCurrentChat);
+        modalNoButton.addEventListener('click', () => {
+            hideSaveModal();
+            startNewChat();
+        });
+
+        sendButton.addEventListener('click', handleSendMessage);
+        chatInput.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                handleSendMessage();
+            }
+        });
+
+        // --- VOICE INPUT & LANGUAGE LOGIC ---
+        const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+        if (SpeechRecognition) {
+            recognition = new SpeechRecognition();
+            recognition.continuous = true;
+            recognition.interimResults = true;
+            let finalTranscript = '';
+
+            recognition.onstart = () => {
+                isRecording = true;
+                micIcon.classList.add('text-red-500');
+            };
+
+            recognition.onend = () => {
+                isRecording = false;
+                micIcon.classList.remove('text-red-500');
+            };
+            
+            recognition.onerror = (event) => {
+                console.error("Speech recognition error", event.error);
+                isRecording = false;
+                micIcon.classList.remove('text-red-500');
+            };
+
+            recognition.onresult = (event) => {
+                let interimTranscript = '';
+                finalTranscript = '';
+                for (let i = 0; i < event.results.length; ++i) {
+                    if (event.results[i].isFinal) {
+                        finalTranscript += event.results[i][0].transcript;
+                    } else {
+                        interimTranscript += event.results[i][0].transcript;
+                    }
+                }
+                chatInput.value = finalTranscript + interimTranscript;
+            };
+        }
+
+        voiceButton.addEventListener('click', () => {
+            if (isRecording) {
+                recognition.stop();
+            } else {
+                if (recognition) {
+                    chatInput.value = '';
+                    recognition.lang = languages[currentLanguageIndex].code;
+                    recognition.start();
+                }
+            }
+        });
+        
+        languageButton.addEventListener('click', () => {
+            currentLanguageIndex = (currentLanguageIndex + 1) % languages.length;
+            languageButton.textContent = languages[currentLanguageIndex].short;
+        });
+
+    </script>
+</body>
+</html>
